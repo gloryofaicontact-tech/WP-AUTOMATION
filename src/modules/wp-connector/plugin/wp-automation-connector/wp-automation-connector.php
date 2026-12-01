@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: WP-Automation Connector
- * Description: One-click connection between your WordPress site and the WP-Automation platform without manually creating Application Passwords.
- * Version: 1.0.0
+ * Description: One-click connection & outbound sync between your WordPress site and WP-Automation (works even behind strict Cloudflare / firewalls).
+ * Version: 1.1.1
  * Author: WP-Automation
  * License: GPLv2 or later
  */
@@ -12,12 +12,28 @@ if (!defined('ABSPATH')) {
 }
 
 class WP_Automation_Connector {
-    const OPTION_KEY = 'wp_automation_connector_status';
-    const MENU_SLUG = 'wp-automation-connector';
+    const OPTION_KEY    = 'wp_automation_connector_status';
+    const CRON_HOOK     = 'wp_automation_outbound_sync_event';
+    const MENU_SLUG     = 'wp-automation-connector';
 
     public static function init() {
         add_action('admin_menu', [__CLASS__, 'register_menu']);
         add_action('admin_post_wp_automation_connect', [__CLASS__, 'handle_connect']);
+        add_action('admin_post_wp_automation_sync_now', [__CLASS__, 'handle_sync_now']);
+        add_filter('cron_schedules', [__CLASS__, 'register_cron_interval']);
+        add_action(self::CRON_HOOK, [__CLASS__, 'run_sync']);
+
+        if (!wp_next_scheduled(self::CRON_HOOK)) {
+            wp_schedule_event(time() + 30, 'wpa_every_minute', self::CRON_HOOK);
+        }
+    }
+
+    public static function register_cron_interval($schedules) {
+        $schedules['wpa_every_minute'] = [
+            'interval' => 60,
+            'display'  => 'Every 1 Minute (WP-Automation Sync)',
+        ];
+        return $schedules;
     }
 
     public static function register_menu() {
@@ -28,6 +44,198 @@ class WP_Automation_Connector {
             self::MENU_SLUG,
             [__CLASS__, 'render_settings_page']
         );
+    }
+
+    /**
+     * Collects public post types, taxonomies/terms, and sample post layout locally inside WordPress
+     * so Cloudflare-protected sites can register everything outbound in one call.
+     */
+    private static function collect_site_discovery() {
+        $post_types = get_post_types(['public' => true, 'show_in_rest' => true], 'objects');
+        $excluded   = ['attachment', 'wp_navigation', 'wp_block', 'elementor_library'];
+        $result     = [];
+
+        foreach ($post_types as $slug => $pt) {
+            if (in_array($slug, $excluded, true)) {
+                continue;
+            }
+
+            $taxonomies = [];
+            foreach (get_object_taxonomies($slug, 'objects') as $tax_slug => $tax) {
+                if (empty($tax->show_in_rest)) {
+                    continue;
+                }
+                $terms = get_terms([
+                    'taxonomy'   => $tax_slug,
+                    'hide_empty' => false,
+                    'number'     => 30,
+                ]);
+                $term_list = [];
+                if (!is_wp_error($terms) && is_array($terms)) {
+                    foreach ($terms as $t) {
+                        $term_list[] = [
+                            'id'   => (int) $t->term_id,
+                            'name' => $t->name,
+                            'slug' => $t->slug,
+                        ];
+                    }
+                }
+                $taxonomies[] = [
+                    'slug'         => $tax_slug,
+                    'name'         => $tax->label ?: $tax_slug,
+                    'restBase'     => $tax->rest_base ?: $tax_slug,
+                    'restNamespace'=> $tax->rest_namespace ?: 'wp/v2',
+                    'hierarchical' => (bool) $tax->hierarchical,
+                    'terms'        => $term_list,
+                ];
+            }
+
+            // Inspect up to 3 published sample posts locally
+            $samples = get_posts([
+                'post_type'      => $slug,
+                'post_status'    => 'publish',
+                'posts_per_page' => 3,
+            ]);
+
+            $blueprint = [
+                'hasSamplePost'                   => false,
+                'hasFeaturedImage'                => post_type_supports($slug, 'thumbnail'),
+                'featuredImageRenderedInTemplate' => post_type_supports($slug, 'thumbnail'),
+                'inlineImageCount'                => 0,
+                'acfImageFields'                  => [],
+                'sampleHeadings'                  => [],
+                'sampleHtmlSnippet'               => '',
+                'sampleAcfExample'                => null,
+                'sampleMetaKeys'                  => [],
+            ];
+
+            if (!empty($samples)) {
+                usort($samples, function ($a, $b) {
+                    return strlen($b->post_content) - strlen($a->post_content);
+                });
+                $sample = $samples[0];
+                $raw_html = apply_filters('the_content', $sample->post_content);
+                preg_match_all('/<img\b[^>]*>/i', $raw_html, $img_matches);
+                preg_match_all('/<h[23][^>]*>(.*?)<\/h[23]>/is', $raw_html, $h_matches);
+
+                $headings = [];
+                if (!empty($h_matches[1])) {
+                    foreach (array_slice($h_matches[1], 0, 12) as $h) {
+                        $clean_h = trim(wp_strip_all_tags($h));
+                        if ($clean_h !== '') {
+                            $headings[] = $clean_h;
+                        }
+                    }
+                }
+
+                $clean_html = preg_replace('/<(script|style)\b[^>]*>.*?<\/\1>/is', '', $raw_html);
+                $clean_html = preg_replace('/\s+(?:data-[a-z0-9-]+|srcset|sizes|decoding|loading|width|height)="[^"]*"/i', '', $clean_html);
+                $clean_html = substr(trim(preg_replace('/\s{2,}/', ' ', $clean_html)), 0, 16000);
+
+                $acf_example = null;
+                $acf_images  = [];
+                if (function_exists('get_fields')) {
+                    $fields = get_fields($sample->ID);
+                    if (is_array($fields) && !empty($fields)) {
+                        $acf_example = $fields;
+                        foreach ($fields as $fk => $fv) {
+                            if (preg_match('/(image|photo|gallery|banner|cover|thumb)/i', $fk)) {
+                                $acf_images[] = $fk;
+                            }
+                        }
+                    }
+                }
+
+                $blueprint = [
+                    'hasSamplePost'                   => true,
+                    'hasFeaturedImage'                => post_type_supports($slug, 'thumbnail') || has_post_thumbnail($sample->ID),
+                    'featuredImageRenderedInTemplate' => post_type_supports($slug, 'thumbnail') || has_post_thumbnail($sample->ID),
+                    'inlineImageCount'                => count($img_matches[0] ?? []),
+                    'acfImageFields'                  => $acf_images,
+                    'sampleHeadings'                  => $headings,
+                    'sampleHtmlSnippet'               => $clean_html,
+                    'sampleAcfExample'                => $acf_example,
+                    'sampleMetaKeys'                  => [],
+                ];
+            }
+
+            $supports = [];
+            foreach (['title', 'editor', 'author', 'thumbnail', 'excerpt', 'custom-fields'] as $feat) {
+                if (post_type_supports($slug, $feat)) {
+                    $supports[$feat] = true;
+                }
+            }
+
+            $result[] = [
+                'slug'            => $slug,
+                'name'            => $pt->label ?: $slug,
+                'description'     => $pt->description ?: '',
+                'restNamespace'   => $pt->rest_namespace ?: 'wp/v2',
+                'restBase'        => $pt->rest_base ?: $slug,
+                'hierarchical'    => (bool) $pt->hierarchical,
+                'supports'        => $supports,
+                'taxonomies'      => $taxonomies,
+                'layoutBlueprint' => $blueprint,
+                'recentPosts'     => self::collect_recent_posts($slug, 30),
+            ];
+        }
+
+        return $result;
+    }
+
+    private static function collect_recent_posts($post_type, $limit = 30) {
+        $posts = get_posts([
+            'post_type'      => $post_type,
+            'post_status'    => ['publish', 'draft', 'pending', 'future'],
+            'posts_per_page' => $limit,
+            'orderby'        => 'date',
+            'order'          => 'DESC',
+        ]);
+
+        $items = [];
+        foreach ($posts as $p) {
+            $thumb_id  = get_post_thumbnail_id($p->ID);
+            $thumb_url = $thumb_id ? wp_get_attachment_url($thumb_id) : '';
+            $thumb_alt = $thumb_id ? get_post_meta($thumb_id, '_wp_attachment_image_alt', true) : '';
+            $author    = get_userdata($p->post_author);
+            $acf       = function_exists('get_fields') ? get_fields($p->ID) : null;
+
+            $items[] = [
+                'id'            => (int) $p->ID,
+                'slug'          => $p->post_name,
+                'title'         => html_entity_decode(get_the_title($p->ID), ENT_QUOTES, 'UTF-8'),
+                'status'        => $p->post_status,
+                'content'       => $p->post_content,
+                'excerpt'       => $p->post_excerpt ?: wp_trim_words(wp_strip_all_tags($p->post_content), 30),
+                'date'          => $p->post_date_gmt ?: $p->post_date,
+                'modified'      => $p->post_modified_gmt ?: $p->post_modified,
+                'link'          => get_permalink($p->ID),
+                'featuredMedia' => $thumb_url ? [
+                    'id'        => (int) $thumb_id,
+                    'sourceUrl' => $thumb_url,
+                    'altText'   => $thumb_alt ?: '',
+                ] : null,
+                'author'        => $author ? [
+                    'id'   => (int) $author->ID,
+                    'name' => $author->display_name,
+                ] : null,
+                'acf'           => is_array($acf) ? $acf : null,
+            ];
+        }
+
+        return $items;
+    }
+
+    private static function collect_recent_posts_by_type($limit = 30) {
+        $post_types = get_post_types(['public' => true], 'objects');
+        $map = [];
+        foreach ($post_types as $slug => $pt) {
+            if (in_array($slug, ['attachment', 'revision', 'nav_menu_item', 'wp_navigation'], true)) {
+                continue;
+            }
+            $map[$slug] = self::collect_recent_posts($slug, $limit);
+        }
+        return $map;
     }
 
     public static function render_settings_page() {
@@ -43,7 +251,7 @@ class WP_Automation_Connector {
         ?>
         <div class="wrap">
             <h1>WP-Automation Connector</h1>
-            <p>Connect this WordPress site to your WP-Automation dashboard in one click.</p>
+            <p>Connect this WordPress site to WP-Automation (supports Cloudflare-protected sites via Outbound Sync).</p>
 
             <?php if ($notice) : ?>
                 <div class="notice notice-<?php echo esc_attr($notice_type); ?> is-dismissible">
@@ -52,15 +260,21 @@ class WP_Automation_Connector {
             <?php endif; ?>
 
             <?php if (!empty($status['connected'])) : ?>
-                <div class="card" style="max-width:600px;padding:16px 20px;margin-top:16px;border-left:4px solid #10b981;">
+                <div class="card" style="max-width:620px;padding:16px 20px;margin-top:16px;border-left:4px solid #10b981;">
                     <h2 style="margin-top:0;color:#047857;">Connected to WP-Automation</h2>
-                    <p><strong>Connected User:</strong> <?php echo esc_html($status['username'] ?? ''); ?></p>
+                    <p><strong>Mode:</strong> <?php echo esc_html($status['mode'] ?? 'direct'); ?></p>
                     <p><strong>Website ID:</strong> <code><?php echo esc_html($status['websiteId'] ?? ''); ?></code></p>
-                    <p><strong>Connected At:</strong> <?php echo esc_html($status['connectedAt'] ?? ''); ?></p>
+                    <p><strong>Last Sync:</strong> <?php echo esc_html($status['lastSyncAt'] ?? ($status['connectedAt'] ?? 'Never')); ?></p>
+
+                    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin-top:12px;">
+                        <?php wp_nonce_field('wp_automation_sync_nonce'); ?>
+                        <input type="hidden" name="action" value="wp_automation_sync_now" />
+                        <button type="submit" class="button button-secondary">Sync Pending Posts Now</button>
+                    </form>
                 </div>
             <?php endif; ?>
 
-            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="max-width:600px;margin-top:20px;background:#fff;padding:20px;border:1px solid #dcdcde;border-radius:6px;">
+            <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="max-width:620px;margin-top:20px;background:#fff;padding:20px;border:1px solid #dcdcde;border-radius:6px;">
                 <?php wp_nonce_field('wp_automation_connect_nonce'); ?>
                 <input type="hidden" name="action" value="wp_automation_connect" />
 
@@ -93,7 +307,6 @@ class WP_Automation_Connector {
         if (!current_user_can('manage_options')) {
             wp_die('Unauthorized');
         }
-
         check_admin_referer('wp_automation_connect_nonce');
 
         $connect_token    = isset($_POST['connect_token']) ? sanitize_text_field(wp_unslash($_POST['connect_token'])) : '';
@@ -103,31 +316,32 @@ class WP_Automation_Connector {
             self::redirect_with_message('Connect Token and API Endpoint are required.', 'error');
         }
 
-        if (!class_exists('WP_Application_Passwords') || !wp_is_application_passwords_available()) {
-            self::redirect_with_message('WordPress Application Passwords are disabled on this site. Please enable HTTPS or Application Passwords.', 'error');
-        }
-
         $current_user = wp_get_current_user();
-        $app_name     = 'WP-Automation (' . gmdate('Y-m-d H:i') . ')';
-        $created      = WP_Application_Passwords::create_new_application_password($current_user->ID, ['name' => $app_name]);
-
-        if (is_wp_error($created)) {
-            self::redirect_with_message('Could not create WordPress credentials: ' . $created->get_error_message(), 'error');
+        $app_password = 'not-used';
+        if (class_exists('WP_Application_Passwords') && wp_is_application_passwords_available()) {
+            $created = WP_Application_Passwords::create_new_application_password($current_user->ID, ['name' => 'WP-Automation (' . gmdate('Y-m-d H:i') . ')']);
+            if (!is_wp_error($created) && !empty($created[0])) {
+                $app_password = $created[0];
+            }
         }
 
-        $app_password = $created[0];
+        $site_secret   = wp_generate_password(40, false, false);
+        $content_types = self::collect_site_discovery();
+
         $payload = [
             'connectToken'        => $connect_token,
             'url'                 => get_site_url(),
             'name'                => get_bloginfo('name'),
             'username'            => $current_user->user_login,
             'applicationPassword' => $app_password,
+            'siteSecret'          => $site_secret,
+            'contentTypes'        => $content_types,
         ];
 
         $response = wp_remote_post($connect_endpoint, [
             'headers' => ['Content-Type' => 'application/json'],
             'body'    => wp_json_encode($payload),
-            'timeout' => 30,
+            'timeout' => 45,
         ]);
 
         if (is_wp_error($response)) {
@@ -145,15 +359,146 @@ class WP_Automation_Connector {
             self::redirect_with_message('WP-Automation rejected connection: ' . $err, 'error');
         }
 
-        $data = $body['data'] ?? $body;
+        $data     = $body['data'] ?? $body;
+        $base_api = preg_replace('/\/wp-connector\/connect\/?$/', '', $connect_endpoint);
+
         update_option(self::OPTION_KEY, [
-            'connected'   => true,
-            'websiteId'   => $data['websiteId'] ?? '',
-            'username'    => $current_user->user_login,
-            'connectedAt' => gmdate('Y-m-d H:i:s') . ' UTC',
+            'connected'    => true,
+            'mode'         => $data['mode'] ?? 'direct',
+            'websiteId'    => $data['websiteId'] ?? '',
+            'siteSecret'   => $site_secret,
+            'apiBase'      => $base_api,
+            'username'     => $current_user->user_login,
+            'connectedAt'  => gmdate('Y-m-d H:i:s') . ' UTC',
         ]);
 
-        self::redirect_with_message('Site connected to WP-Automation successfully! You can return to your dashboard.', 'success');
+        self::redirect_with_message('Site connected (' . ($data['mode'] ?? 'direct') . ')! Discovered ' . ($data['discoveredContentTypes'] ?? 0) . ' content types.', 'success');
+    }
+
+    public static function handle_sync_now() {
+        if (!current_user_can('manage_options')) {
+            wp_die('Unauthorized');
+        }
+        check_admin_referer('wp_automation_sync_nonce');
+        $count = self::run_sync();
+        self::redirect_with_message('Sync complete. Processed ' . $count . ' job(s).', 'success');
+    }
+
+    public static function run_sync() {
+        $status = get_option(self::OPTION_KEY, []);
+        if (empty($status['connected']) || empty($status['websiteId']) || empty($status['siteSecret']) || empty($status['apiBase'])) {
+            return 0;
+        }
+
+        $sync_url = rtrim($status['apiBase'], '/') . '/wp-connector/sync';
+        $ack_url  = rtrim($status['apiBase'], '/') . '/wp-connector/sync/ack';
+
+        $res = wp_remote_post($sync_url, [
+            'headers' => ['Content-Type' => 'application/json'],
+            'body'    => wp_json_encode([
+                'websiteId'         => $status['websiteId'],
+                'siteSecret'        => $status['siteSecret'],
+                'recentPostsByType' => self::collect_recent_posts_by_type(30),
+            ]),
+            'timeout' => 30,
+        ]);
+
+        if (is_wp_error($res) || wp_remote_retrieve_response_code($res) >= 300) {
+            return 0;
+        }
+
+        $body = json_decode(wp_remote_retrieve_body($res), true);
+        $data = $body['data'] ?? $body;
+        $jobs = $data['jobs'] ?? [];
+        if (empty($jobs)) {
+            $status['lastSyncAt'] = gmdate('Y-m-d H:i:s') . ' UTC';
+            update_option(self::OPTION_KEY, $status);
+            return 0;
+        }
+
+        require_once ABSPATH . 'wp-admin/includes/media.php';
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+
+        $results = [];
+        foreach ($jobs as $job) {
+            $article_id = $job['articleId'];
+            $action     = $job['action'] ?? 'publish';
+            $wp_post_id = !empty($job['wpPostId']) ? (int) $job['wpPostId'] : 0;
+
+            if ($action === 'delete') {
+                if ($wp_post_id > 0) {
+                    wp_delete_post($wp_post_id, !empty($job['forceDelete']));
+                }
+                $results[] = ['articleId' => $article_id, 'success' => true];
+                continue;
+            }
+
+            // Sideload featured image locally if URL provided
+            $featured_id = 0;
+            if (!empty($job['featuredMediaUrl']) && strpos($job['featuredMediaUrl'], get_site_url()) === false) {
+                $tmp_id = media_sideload_image($job['featuredMediaUrl'], 0, $job['title'] ?? '', 'id');
+                if (!is_wp_error($tmp_id)) {
+                    $featured_id = (int) $tmp_id;
+                    $new_src = wp_get_attachment_url($featured_id);
+                    if ($new_src && !empty($job['contentHtml'])) {
+                        $job['contentHtml'] = str_replace($job['featuredMediaUrl'], $new_src, $job['contentHtml']);
+                    }
+                }
+            }
+
+            $post_args = [
+                'post_type'    => $job['postType'] ?: 'post',
+                'post_title'   => $job['title'] ?: 'Untitled',
+                'post_name'    => $job['slug'] ?: '',
+                'post_content' => $job['contentHtml'] ?: '',
+                'post_excerpt' => $job['excerpt'] ?: '',
+                'post_status'  => in_array($action, ['publish', 'draft', 'pending'], true) ? $action : 'draft',
+            ];
+            if ($wp_post_id > 0) {
+                $post_args['ID'] = $wp_post_id;
+                $saved_id = wp_update_post($post_args, true);
+            } else {
+                $saved_id = wp_insert_post($post_args, true);
+            }
+
+            if (is_wp_error($saved_id)) {
+                $results[] = ['articleId' => $article_id, 'success' => false, 'error' => $saved_id->get_error_message()];
+                continue;
+            }
+
+            if ($featured_id > 0) {
+                set_post_thumbnail($saved_id, $featured_id);
+            }
+
+            if (!empty($job['customFields']) && is_array($job['customFields']) && function_exists('update_field')) {
+                foreach ($job['customFields'] as $fk => $fv) {
+                    update_field($fk, $fv, $saved_id);
+                }
+            }
+
+            $results[] = [
+                'articleId' => $article_id,
+                'success'   => true,
+                'wpPostId'  => (int) $saved_id,
+                'wpUrl'     => get_permalink($saved_id),
+                'wpStatus'  => get_post_status($saved_id),
+            ];
+        }
+
+        wp_remote_post($ack_url, [
+            'headers' => ['Content-Type' => 'application/json'],
+            'body'    => wp_json_encode([
+                'websiteId'  => $status['websiteId'],
+                'siteSecret' => $status['siteSecret'],
+                'results'    => $results,
+            ]),
+            'timeout' => 30,
+        ]);
+
+        $status['lastSyncAt'] = gmdate('Y-m-d H:i:s') . ' UTC';
+        update_option(self::OPTION_KEY, $status);
+        return count($results);
     }
 
     private static function redirect_with_message($msg, $type = 'info') {

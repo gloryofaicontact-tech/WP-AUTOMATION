@@ -4,9 +4,10 @@ import { WpConnectorService } from './wp-connector.service';
 import { WpConnectorController } from './wp-connector.controller';
 import { WebsitesModule } from '../websites/websites.module';
 import { ArticlesModule } from '../Articles/articles.module';
+import { PrismaModule } from '../../infrastructure/database/prisma.module';
 
 @Module({
-  imports: [WebsitesModule, ArticlesModule, JwtModule.register({})],
+  imports: [PrismaModule, WebsitesModule, ArticlesModule, JwtModule.register({})],
   controllers: [WpConnectorController],
   providers: [WpConnectorService],
   exports: [WpConnectorService],

@@ -26,6 +26,17 @@ export class ContentTypeService {
    */
   async discoverAndSync(websiteId: string, userId?: string): Promise<ContentType[]> {
     const credentials = await this.websitesService.getDecryptedCredentials(websiteId);
+
+    if (credentials.applicationPassword.startsWith('WPA_PLUGIN:')) {
+      this.logger.log(
+        `Website ${websiteId} uses Plugin Outbound Mode; returning plugin-synced content types.`,
+      );
+      return this.prisma.contentType.findMany({
+        where: { websiteId, isActive: true },
+        orderBy: { name: 'asc' },
+      });
+    }
+
     const cleanPassword = credentials.applicationPassword.replace(/\s+/g, '');
     const authHeader = `Basic ${Buffer.from(`${credentials.username}:${cleanPassword}`).toString('base64')}`;
 

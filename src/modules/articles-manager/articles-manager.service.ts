@@ -1,4 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { WebsitesService } from '../websites/websites.service';
 import { ContentTypeService } from '../Articles/registry/content-type.service';
@@ -423,13 +425,33 @@ export class ArticlesManagerService {
   }
 
   /**
-   * Builds WordPress Basic Auth header and returns site URL + header.
+   * Builds WordPress Basic Auth header and returns site URL + header + outbound-plugin flag.
    */
   private async getWpAuth(websiteId: string) {
     const credentials = await this.websitesService.getDecryptedCredentials(websiteId);
+    const isPluginOutbound = credentials.applicationPassword.startsWith('WPA_PLUGIN:');
     const cleanPassword = credentials.applicationPassword.replace(/\s+/g, '');
     const authHeader = `Basic ${Buffer.from(`${credentials.username}:${cleanPassword}`).toString('base64')}`;
-    return { siteUrl: credentials.url, authHeader };
+    return { siteUrl: credentials.url, authHeader, isPluginOutbound };
+  }
+
+  /**
+   * Saves an uploaded image to uploads/relay/ so Cloudflare-protected WordPress sites
+   * can pull it outbound during plugin sync.
+   */
+  private saveRelayMedia(buffer: Buffer, originalName: string): string {
+    const dir = join(process.cwd(), 'uploads', 'relay');
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+    }
+    const ext =
+      (originalName.split('.').pop() || 'jpg').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'jpg';
+    const filename = `media-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    writeFileSync(join(dir, filename), buffer);
+
+    const appUrl = (process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
+    const apiPrefix = process.env.API_PREFIX || 'api/v1';
+    return `${appUrl}/${apiPrefix}/wp-connector/media/${filename}`;
   }
 
   /**
@@ -500,7 +522,37 @@ export class ArticlesManagerService {
       }
     }
 
-    const { siteUrl, authHeader } = await this.getWpAuth(article.websiteId);
+    const { siteUrl, authHeader, isPluginOutbound } = await this.getWpAuth(article.websiteId);
+
+    // Plugin Outbound Mode (Cloudflare/WAF bypass): queue job for the WordPress plugin to pull & execute
+    if (isPluginOutbound) {
+      const updated = await this.prisma.contentSnapshot.update({
+        where: { id },
+        data: {
+          workflowStatus: WorkflowStatus.PUBLISHING,
+          wpStatus: publishStatus,
+          originalData: {
+            ...originalData,
+            pendingPluginAction: {
+              action: publishStatus,
+              queuedAt: new Date().toISOString(),
+            },
+          } as any,
+        },
+      });
+
+      this.logger.log(`Queued article ${id} (${publishStatus}) for Plugin Outbound sync.`);
+      return {
+        id: updated.id,
+        wpPostId: updated.wpPostId,
+        wpUrl: updated.wpUrl,
+        wpStatus: publishStatus,
+        workflowStatus: updated.workflowStatus,
+        title: updated.title,
+        queuedForPluginSync: true,
+        message: 'Queued for WordPress plugin sync. It will sync automatically within ~1 minute (or click Sync Now in WP Admin).',
+      };
+    }
 
     // Step 1: Upload Featured Media to WordPress Media Library if not already uploaded
     let featuredMediaId: number | undefined = article.featuredMediaId || undefined;
@@ -607,16 +659,23 @@ export class ArticlesManagerService {
     const isFeaturedSlot =
       !targetPlaceholder || targetPlaceholder.position === 'featured_hero';
 
-    const { siteUrl, authHeader } = await this.getWpAuth(article.websiteId);
-    const uploaded = await this.wpPublisherService.uploadMediaBuffer(
-      siteUrl,
-      authHeader,
-      file.buffer,
-      file.mimetype || 'image/jpeg',
-      article.title,
-      targetPlaceholder?.altText || article.title,
-      file.originalname,
-    );
+    const { siteUrl, authHeader, isPluginOutbound } = await this.getWpAuth(article.websiteId);
+    let uploaded: { id: number; sourceUrl: string } | null = null;
+
+    if (isPluginOutbound) {
+      const relayUrl = this.saveRelayMedia(file.buffer, file.originalname || 'image.jpg');
+      uploaded = { id: 0, sourceUrl: relayUrl };
+    } else {
+      uploaded = await this.wpPublisherService.uploadMediaBuffer(
+        siteUrl,
+        authHeader,
+        file.buffer,
+        file.mimetype || 'image/jpeg',
+        article.title,
+        targetPlaceholder?.altText || article.title,
+        file.originalname,
+      );
+    }
 
     if (!uploaded || !uploaded.sourceUrl) {
       throw new BadRequestException('Failed to upload image to WordPress Media Library.');
@@ -880,12 +939,31 @@ export class ArticlesManagerService {
     // If post was pushed to WordPress, trash or permanently delete it on WordPress
     if (article.wpPostId) {
       try {
-        const credentials = await this.websitesService.getDecryptedCredentials(article.websiteId);
-        const cleanPassword = credentials.applicationPassword.replace(/\s+/g, '');
-        const authHeader = `Basic ${Buffer.from(`${credentials.username}:${cleanPassword}`).toString('base64')}`;
+        const { siteUrl, authHeader, isPluginOutbound } = await this.getWpAuth(article.websiteId);
+        if (isPluginOutbound) {
+          const orig: any = article.originalData || {};
+          await this.prisma.contentSnapshot.update({
+            where: { id },
+            data: {
+              workflowStatus: WorkflowStatus.PUBLISHING,
+              originalData: {
+                ...orig,
+                pendingPluginAction: { action: 'delete', force, queuedAt: new Date().toISOString() },
+              } as any,
+            },
+          });
+          return {
+            success: true,
+            id,
+            wpPostId: article.wpPostId,
+            wpDeleted: false,
+            queuedForPluginSync: true,
+            message: 'Delete queued for WordPress plugin sync.',
+          };
+        }
 
         await this.wpPublisherService.deletePost(
-          credentials.url,
+          siteUrl,
           authHeader,
           article.contentType.restNamespace,
           article.contentType.restBase,

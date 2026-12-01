@@ -3,6 +3,7 @@ import {
   Post,
   Get,
   Body,
+  Param,
   Res,
   UseGuards,
   HttpCode,
@@ -11,7 +12,11 @@ import {
 import type { Response } from 'express';
 import { createReadStream } from 'fs';
 import { WpConnectorService } from './wp-connector.service';
-import { PluginConnectDto } from './dto/plugin-connect.dto';
+import {
+  PluginConnectDto,
+  PluginSyncPullDto,
+  PluginSyncAckDto,
+} from './dto/plugin-connect.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -26,9 +31,6 @@ import { UserRole } from '@prisma/client';
 export class WpConnectorController {
   constructor(private readonly wpConnectorService: WpConnectorService) {}
 
-  /**
-   * Issues a short-lived 10-minute Connect Token for 1-click WordPress plugin onboarding.
-   */
   @Post('token')
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN)
   @HttpCode(HttpStatus.OK)
@@ -37,9 +39,6 @@ export class WpConnectorController {
     return this.wpConnectorService.createConnectToken(user.id);
   }
 
-  /**
-   * Handshake endpoint called by the WordPress connector plugin to register the site.
-   */
   @Post('connect')
   @Public()
   @HttpCode(HttpStatus.CREATED)
@@ -49,8 +48,37 @@ export class WpConnectorController {
   }
 
   /**
-   * Downloads the ready-to-install wp-automation-connector.zip WordPress plugin.
+   * Outbound sync endpoint polled by Cloudflare-protected WordPress sites.
    */
+  @Post('sync')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Pending sync jobs retrieved successfully')
+  async pullSyncJobs(@Body() dto: PluginSyncPullDto) {
+    return this.wpConnectorService.pullPendingJobs(dto);
+  }
+
+  /**
+   * WordPress plugin acknowledges completed sync jobs.
+   */
+  @Post('sync/ack')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  @ResponseMessage('Sync results acknowledged successfully')
+  async ackSyncJobs(@Body() dto: PluginSyncAckDto) {
+    return this.wpConnectorService.ackSyncJobs(dto);
+  }
+
+  /**
+   * Serves relay-uploaded licensed images to Cloudflare-protected WordPress sites.
+   */
+  @Get('media/:filename')
+  @Public()
+  async getRelayMedia(@Param('filename') filename: string, @Res() res: Response) {
+    const filePath = this.wpConnectorService.getRelayMediaPath(filename);
+    createReadStream(filePath).pipe(res);
+  }
+
   @Get('plugin/download')
   @Public()
   async downloadPlugin(@Res() res: Response) {

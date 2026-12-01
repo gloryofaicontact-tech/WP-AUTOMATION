@@ -67,54 +67,57 @@ export class WordPressClientService {
       let siteDescription = '';
       let siteUrl = normalizedUrl;
 
+      const commonHeaders = {
+        Authorization: authHeader,
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      };
+
       const rootResponse = await fetch(`${normalizedUrl}/wp-json`, {
         method: 'GET',
-        headers: {
-          Accept: 'application/json',
-        },
+        headers: commonHeaders,
         signal: AbortSignal.timeout(10000),
       });
 
-      if (!rootResponse.ok) {
+      if (rootResponse.ok) {
+        let rootData: any;
+        try {
+          rootData = await rootResponse.json();
+        } catch {
+          return {
+            success: false,
+            restApiUrl,
+            error: `The URL "${normalizedUrl}" is not a valid WordPress site (/wp-json did not return JSON).`,
+          };
+        }
+
+        const namespaces: string[] = Array.isArray(rootData?.namespaces) ? rootData.namespaces : [];
+        if (!namespaces.includes('wp/v2') && !rootData?.routes?.['/wp/v2']) {
+          return {
+            success: false,
+            restApiUrl,
+            error: `The URL "${normalizedUrl}" does not expose the WordPress wp/v2 REST API.`,
+          };
+        }
+
+        siteName = rootData.name || '';
+        siteDescription = rootData.description || '';
+        siteUrl = rootData.url || normalizedUrl;
+      } else if (rootResponse.status !== 401 && rootResponse.status !== 403) {
         return {
           success: false,
           restApiUrl,
           error: `Could not reach WordPress REST API at ${normalizedUrl}/wp-json (HTTP ${rootResponse.status}). Please enter a valid WordPress site URL.`,
         };
+      } else {
+        this.logger.warn(`/wp-json returned HTTP ${rootResponse.status} on ${normalizedUrl}; verifying directly via /users/me.`);
       }
-
-      let rootData: any;
-      try {
-        rootData = await rootResponse.json();
-      } catch {
-        return {
-          success: false,
-          restApiUrl,
-          error: `The URL "${normalizedUrl}" is not a valid WordPress site (/wp-json did not return JSON).`,
-        };
-      }
-
-      const namespaces: string[] = Array.isArray(rootData?.namespaces) ? rootData.namespaces : [];
-      if (!namespaces.includes('wp/v2') && !rootData?.routes?.['/wp/v2']) {
-        return {
-          success: false,
-          restApiUrl,
-          error: `The URL "${normalizedUrl}" does not expose the WordPress wp/v2 REST API.`,
-        };
-      }
-
-      siteName = rootData.name || '';
-      siteDescription = rootData.description || '';
-      siteUrl = rootData.url || normalizedUrl;
 
       // Step 2: Validate Application Password credentials via /wp-json/wp/v2/users/me?context=edit
       const userMeUrl = `${restApiUrl}/users/me?context=edit`;
       const response = await fetch(userMeUrl, {
         method: 'GET',
-        headers: {
-          Authorization: authHeader,
-          Accept: 'application/json',
-        },
+        headers: commonHeaders,
         signal: AbortSignal.timeout(12000),
       });
 

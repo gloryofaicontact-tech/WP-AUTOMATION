@@ -49,6 +49,10 @@ export class ContentRetrievalService {
     const contentType = await this.contentTypeService.findByWebsiteAndSlug(websiteId, contentTypeSlug);
     const credentials = await this.websitesService.getDecryptedCredentials(websiteId);
 
+    if (credentials.applicationPassword.startsWith('WPA_PLUGIN:')) {
+      return this.listCachedPluginContent(websiteId, contentType, query);
+    }
+
     const cleanPassword = credentials.applicationPassword.replace(/\s+/g, '');
     const authHeader = `Basic ${Buffer.from(`${credentials.username}:${cleanPassword}`).toString('base64')}`;
 
@@ -212,6 +216,10 @@ export class ContentRetrievalService {
     const contentType = await this.contentTypeService.findByWebsiteAndSlug(websiteId, contentTypeSlug);
     const credentials = await this.websitesService.getDecryptedCredentials(websiteId);
 
+    if (credentials.applicationPassword.startsWith('WPA_PLUGIN:')) {
+      return this.getCachedPluginContentItem(websiteId, contentType, wpPostId);
+    }
+
     const cleanPassword = credentials.applicationPassword.replace(/\s+/g, '');
     const authHeader = `Basic ${Buffer.from(`${credentials.username}:${cleanPassword}`).toString('base64')}`;
 
@@ -282,6 +290,121 @@ export class ContentRetrievalService {
     return {
       contentType,
       rawData,
+      cleanItem,
+    };
+  }
+
+  private async listCachedPluginContent(
+    websiteId: string,
+    contentType: any,
+    query: ContentQueryOptions = {},
+  ) {
+    const schemaObj = (contentType.schema as Record<string, any>) || {};
+    let posts: any[] = Array.isArray(schemaObj._cachedPosts) ? [...schemaObj._cachedPosts] : [];
+
+    if (query.status?.trim() && query.status.trim() !== 'any') {
+      const targetStatus = query.status.trim().toLowerCase();
+      posts = posts.filter((p) => String(p.status || '').toLowerCase() === targetStatus);
+    }
+
+    if (query.search?.trim()) {
+      const term = query.search.trim().toLowerCase();
+      posts = posts.filter(
+        (p) =>
+          String(p.title || '').toLowerCase().includes(term) ||
+          String(p.excerpt || '').toLowerCase().includes(term) ||
+          String(p.slug || '').toLowerCase().includes(term),
+      );
+    }
+
+    const totalItems = posts.length;
+    const page = Math.max(1, Number(query.page) || 1);
+    const perPage = Math.min(100, Math.max(1, Number(query.limit) || 10));
+    const totalPages = Math.max(1, Math.ceil(totalItems / perPage));
+    const sliced = posts.slice((page - 1) * perPage, page * perPage);
+
+    const postIds = sliced.map((item) => item.id).filter(Boolean);
+    const existingSnapshots = postIds.length
+      ? await this.prisma.contentSnapshot.findMany({
+          where: { websiteId, wpPostId: { in: postIds } },
+          select: { wpPostId: true, workflowStatus: true, updatedAt: true },
+        })
+      : [];
+    const snapshotMap = new Map(existingSnapshots.map((s) => [s.wpPostId, s]));
+
+    const items = sliced.map((item) => {
+      const snapshot = snapshotMap.get(item.id);
+      return {
+        id: item.id,
+        slug: item.slug,
+        title: cleanHtmlText(item.title || '(Untitled)'),
+        status: item.status || 'publish',
+        date: item.date || null,
+        modified: item.modified || null,
+        link: item.link || null,
+        excerpt: cleanHtmlText(item.excerpt || ''),
+        featuredMedia: item.featuredMedia || null,
+        author: item.author || null,
+        hasSnapshot: Boolean(snapshot),
+        workflowStatus: snapshot?.workflowStatus || null,
+        snapshotUpdatedAt: snapshot?.updatedAt || null,
+      };
+    });
+
+    return {
+      data: items,
+      meta: {
+        contentType: {
+          slug: contentType.slug,
+          name: contentType.name,
+          restNamespace: contentType.restNamespace,
+          restBase: contentType.restBase,
+        },
+        pagination: {
+          totalItems,
+          totalPages,
+          currentPage: page,
+          itemsPerPage: perPage,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        },
+      },
+    };
+  }
+
+  private async getCachedPluginContentItem(
+    websiteId: string,
+    contentType: any,
+    wpPostId: number,
+  ) {
+    const schemaObj = (contentType.schema as Record<string, any>) || {};
+    const posts: any[] = Array.isArray(schemaObj._cachedPosts) ? schemaObj._cachedPosts : [];
+    const item = posts.find((p) => Number(p.id) === Number(wpPostId));
+
+    if (!item) {
+      throw new NotFoundException(
+        `WordPress content item ${wpPostId} not found in plugin-synced cache for website ${websiteId}. Run "Sync Pending Posts Now" in WordPress to refresh.`,
+      );
+    }
+
+    const cleanItem = {
+      id: item.id,
+      slug: item.slug || '',
+      title: cleanHtmlText(item.title || '(Untitled)'),
+      status: item.status || 'publish',
+      content: item.content || '',
+      excerpt: cleanHtmlText(item.excerpt || ''),
+      date: item.date || null,
+      modified: item.modified || null,
+      link: item.link || null,
+      featuredMedia: item.featuredMedia || null,
+      author: item.author || null,
+      acf: item.acf && Object.keys(item.acf).length > 0 ? item.acf : null,
+    };
+
+    return {
+      contentType,
+      rawData: item,
       cleanItem,
     };
   }
