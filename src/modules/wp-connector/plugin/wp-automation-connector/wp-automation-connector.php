@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WP-Automation Connector
  * Description: One-click connection & outbound sync between your WordPress site and WP-Automation (works even behind strict Cloudflare / firewalls).
- * Version: 1.1.1
+ * Version: 1.1.4
  * Author: WP-Automation
  * License: GPLv2 or later
  */
@@ -46,17 +46,48 @@ class WP_Automation_Connector {
         );
     }
 
+    private static function is_excluded_post_type($slug, $pt = null) {
+        $s = strtolower((string) $slug);
+        $excluded = [
+            'page', 'attachment', 'revision', 'nav_menu_item', 'custom_css',
+            'customize_changeset', 'oembed_cache', 'user_request', 'action_monitor',
+            'feedback', 'jet-engine', 'elementor_library',
+        ];
+        if (in_array($s, $excluded, true)) {
+            return true;
+        }
+        $prefixes = [
+            'wp_', 'jp_', 'jetpack_', 'elementor', 'e-', 'et_', 'fl-',
+            'jltma_', 'master_', 'mastermega_', 'xpro_', 'acf-', 'jet-',
+            'srfm_', 'rm_', 'yoast_', 'aioseo_',
+        ];
+        foreach ($prefixes as $prefix) {
+            if (strpos($s, $prefix) === 0) {
+                return true;
+            }
+        }
+        $substrings = ['template', 'popup', 'form', 'submission', '_log', 'order', 'payment', 'invoice', 'transaction'];
+        foreach ($substrings as $sub) {
+            if (strpos($s, $sub) !== false) {
+                return true;
+            }
+        }
+        if ($pt && isset($pt->show_in_rest) && $pt->show_in_rest === false) {
+            return true;
+        }
+        return false;
+    }
+
     /**
      * Collects public post types, taxonomies/terms, and sample post layout locally inside WordPress
      * so Cloudflare-protected sites can register everything outbound in one call.
      */
     private static function collect_site_discovery() {
         $post_types = get_post_types(['public' => true, 'show_in_rest' => true], 'objects');
-        $excluded   = ['attachment', 'wp_navigation', 'wp_block', 'elementor_library'];
         $result     = [];
 
         foreach ($post_types as $slug => $pt) {
-            if (in_array($slug, $excluded, true)) {
+            if (self::is_excluded_post_type($slug, $pt)) {
                 continue;
             }
 
@@ -90,15 +121,15 @@ class WP_Automation_Connector {
                 ];
             }
 
-            // Inspect up to 3 published sample posts locally
+            // Lightweight capability & ACF schema inspection (no theme HTML or image-count scraping)
             $samples = get_posts([
                 'post_type'      => $slug,
                 'post_status'    => 'publish',
-                'posts_per_page' => 3,
+                'posts_per_page' => 1,
             ]);
 
             $blueprint = [
-                'hasSamplePost'                   => false,
+                'hasSamplePost'                   => !empty($samples),
                 'hasFeaturedImage'                => post_type_supports($slug, 'thumbnail'),
                 'featuredImageRenderedInTemplate' => post_type_supports($slug, 'thumbnail'),
                 'inlineImageCount'                => 0,
@@ -109,54 +140,19 @@ class WP_Automation_Connector {
                 'sampleMetaKeys'                  => [],
             ];
 
-            if (!empty($samples)) {
-                usort($samples, function ($a, $b) {
-                    return strlen($b->post_content) - strlen($a->post_content);
-                });
+            if (!empty($samples) && function_exists('get_fields')) {
                 $sample = $samples[0];
-                $raw_html = apply_filters('the_content', $sample->post_content);
-                preg_match_all('/<img\b[^>]*>/i', $raw_html, $img_matches);
-                preg_match_all('/<h[23][^>]*>(.*?)<\/h[23]>/is', $raw_html, $h_matches);
-
-                $headings = [];
-                if (!empty($h_matches[1])) {
-                    foreach (array_slice($h_matches[1], 0, 12) as $h) {
-                        $clean_h = trim(wp_strip_all_tags($h));
-                        if ($clean_h !== '') {
-                            $headings[] = $clean_h;
+                $fields = get_fields($sample->ID);
+                if (is_array($fields) && !empty($fields)) {
+                    $acf_images = [];
+                    foreach ($fields as $fk => $fv) {
+                        if (preg_match('/(image|photo|gallery|banner|cover|thumb)/i', $fk)) {
+                            $acf_images[] = $fk;
                         }
                     }
+                    $blueprint['acfImageFields']   = $acf_images;
+                    $blueprint['sampleAcfExample'] = $fields;
                 }
-
-                $clean_html = preg_replace('/<(script|style)\b[^>]*>.*?<\/\1>/is', '', $raw_html);
-                $clean_html = preg_replace('/\s+(?:data-[a-z0-9-]+|srcset|sizes|decoding|loading|width|height)="[^"]*"/i', '', $clean_html);
-                $clean_html = substr(trim(preg_replace('/\s{2,}/', ' ', $clean_html)), 0, 16000);
-
-                $acf_example = null;
-                $acf_images  = [];
-                if (function_exists('get_fields')) {
-                    $fields = get_fields($sample->ID);
-                    if (is_array($fields) && !empty($fields)) {
-                        $acf_example = $fields;
-                        foreach ($fields as $fk => $fv) {
-                            if (preg_match('/(image|photo|gallery|banner|cover|thumb)/i', $fk)) {
-                                $acf_images[] = $fk;
-                            }
-                        }
-                    }
-                }
-
-                $blueprint = [
-                    'hasSamplePost'                   => true,
-                    'hasFeaturedImage'                => post_type_supports($slug, 'thumbnail') || has_post_thumbnail($sample->ID),
-                    'featuredImageRenderedInTemplate' => post_type_supports($slug, 'thumbnail') || has_post_thumbnail($sample->ID),
-                    'inlineImageCount'                => count($img_matches[0] ?? []),
-                    'acfImageFields'                  => $acf_images,
-                    'sampleHeadings'                  => $headings,
-                    'sampleHtmlSnippet'               => $clean_html,
-                    'sampleAcfExample'                => $acf_example,
-                    'sampleMetaKeys'                  => [],
-                ];
             }
 
             $supports = [];
@@ -179,6 +175,12 @@ class WP_Automation_Connector {
                 'recentPosts'     => self::collect_recent_posts($slug, 30),
             ];
         }
+
+        usort($result, function ($a, $b) {
+            if ($a['slug'] === 'post' && $b['slug'] !== 'post') return -1;
+            if ($b['slug'] === 'post' && $a['slug'] !== 'post') return 1;
+            return strcasecmp($a['name'], $b['name']);
+        });
 
         return $result;
     }
@@ -219,6 +221,8 @@ class WP_Automation_Connector {
                     'id'   => (int) $author->ID,
                     'name' => $author->display_name,
                 ] : null,
+                'categories'    => self::collect_post_terms($p->ID, 'category'),
+                'tags'          => self::collect_post_terms($p->ID, 'post_tag'),
                 'acf'           => is_array($acf) ? $acf : null,
             ];
         }
@@ -226,11 +230,28 @@ class WP_Automation_Connector {
         return $items;
     }
 
+    private static function collect_post_terms($post_id, $taxonomy) {
+        if (!taxonomy_exists($taxonomy)) {
+            return [];
+        }
+        $terms = wp_get_post_terms($post_id, $taxonomy);
+        if (is_wp_error($terms) || !is_array($terms)) {
+            return [];
+        }
+        return array_values(array_map(function ($t) {
+            return [
+                'id'   => (int) $t->term_id,
+                'name' => $t->name,
+                'slug' => $t->slug,
+            ];
+        }, $terms));
+    }
+
     private static function collect_recent_posts_by_type($limit = 30) {
         $post_types = get_post_types(['public' => true], 'objects');
         $map = [];
         foreach ($post_types as $slug => $pt) {
-            if (in_array($slug, ['attachment', 'revision', 'nav_menu_item', 'wp_navigation'], true)) {
+            if (self::is_excluded_post_type($slug, $pt)) {
                 continue;
             }
             $map[$slug] = self::collect_recent_posts($slug, $limit);
@@ -477,6 +498,10 @@ class WP_Automation_Connector {
                 }
             }
 
+            if (!empty($job['taxonomies']) && is_array($job['taxonomies'])) {
+                self::apply_post_taxonomies($saved_id, $job['taxonomies']);
+            }
+
             $results[] = [
                 'articleId' => $article_id,
                 'success'   => true,
@@ -499,6 +524,55 @@ class WP_Automation_Connector {
         $status['lastSyncAt'] = gmdate('Y-m-d H:i:s') . ' UTC';
         update_option(self::OPTION_KEY, $status);
         return count($results);
+    }
+
+    private static function apply_post_taxonomies($post_id, $taxonomies) {
+        $map = [
+            'categorySlugs' => 'category',
+            'categories'    => 'category',
+            'tagSlugs'      => 'post_tag',
+            'tags'          => 'post_tag',
+        ];
+
+        foreach ($taxonomies as $key => $raw_values) {
+            if (!is_array($raw_values) || empty($raw_values)) {
+                continue;
+            }
+            $taxonomy = $map[$key] ?? $key;
+            if (!taxonomy_exists($taxonomy)) {
+                continue;
+            }
+
+            $term_ids = [];
+            foreach ($raw_values as $val) {
+                if (is_numeric($val)) {
+                    $term_ids[] = (int) $val;
+                    continue;
+                }
+                $slug_or_name = trim((string) $val);
+                if ($slug_or_name === '') {
+                    continue;
+                }
+                $term = get_term_by('slug', $slug_or_name, $taxonomy);
+                if (!$term) {
+                    $term = get_term_by('name', $slug_or_name, $taxonomy);
+                }
+                if ($term && !is_wp_error($term)) {
+                    $term_ids[] = (int) $term->term_id;
+                } else {
+                    $created = wp_insert_term($slug_or_name, $taxonomy, [
+                        'slug' => sanitize_title($slug_or_name),
+                    ]);
+                    if (!is_wp_error($created) && !empty($created['term_id'])) {
+                        $term_ids[] = (int) $created['term_id'];
+                    }
+                }
+            }
+
+            if (!empty($term_ids)) {
+                wp_set_object_terms($post_id, $term_ids, $taxonomy, false);
+            }
+        }
     }
 
     private static function redirect_with_message($msg, $type = 'info') {

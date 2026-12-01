@@ -31,10 +31,11 @@ export class ContentTypeService {
       this.logger.log(
         `Website ${websiteId} uses Plugin Outbound Mode; returning plugin-synced content types.`,
       );
-      return this.prisma.contentType.findMany({
+      const types = await this.prisma.contentType.findMany({
         where: { websiteId, isActive: true },
         orderBy: { name: 'asc' },
       });
+      return this.sortContentTypes(types);
     }
 
     const cleanPassword = credentials.applicationPassword.replace(/\s+/g, '');
@@ -182,20 +183,29 @@ export class ContentTypeService {
     }
 
     this.logger.log(`Dynamic content discovery completed. Saved ${savedContentTypes.length} content types.`);
-    return savedContentTypes;
+    return this.sortContentTypes(savedContentTypes);
+  }
+
+  private sortContentTypes(types: ContentType[]): ContentType[] {
+    return [...types].sort((a, b) => {
+      if (a.slug === 'post' && b.slug !== 'post') return -1;
+      if (b.slug === 'post' && a.slug !== 'post') return 1;
+      return a.name.localeCompare(b.name);
+    });
   }
 
   /**
-   * Retrieves all active content types for a website.
+   * Retrieves all active content types for a website (with 'post' always first).
    */
   async findByWebsite(websiteId: string): Promise<ContentType[]> {
-    return this.prisma.contentType.findMany({
+    const types = await this.prisma.contentType.findMany({
       where: {
         websiteId,
         isActive: true,
       },
       orderBy: { name: 'asc' },
     });
+    return this.sortContentTypes(types);
   }
 
   /**
@@ -260,7 +270,7 @@ export class ContentTypeService {
     };
 
     try {
-      const url = `${siteUrl}/wp-json/${restNamespace}/${restBase}?per_page=3&status=publish&_embed=true`;
+      const url = `${siteUrl}/wp-json/${restNamespace}/${restBase}?per_page=1&status=publish&_embed=true`;
       const res = await fetch(url, {
         method: 'GET',
         headers: {
@@ -279,28 +289,7 @@ export class ContentTypeService {
         return fallbackBlueprint;
       }
 
-      // Pick the richest sample post (most content length)
-      const sample = items.reduce((best, curr) => {
-        const bestLen = (best?.content?.rendered || '').length;
-        const currLen = (curr?.content?.rendered || '').length;
-        return currLen > bestLen ? curr : best;
-      }, items[0]);
-
-      const rawHtml: string = sample.content?.rendered || sample.content?.raw || '';
-      const imgMatches = rawHtml.match(/<img\b[^>]*>/gi) || [];
-      const headingMatches = [...rawHtml.matchAll(/<h[23][^>]*>(.*?)<\/h[23]>/gi)]
-        .map((m) => m[1].replace(/<[^>]+>/g, '').trim())
-        .filter(Boolean)
-        .slice(0, 12);
-
-      // Strip only <script>/<style> tags and noisy responsive image attributes; keep class, style, and WP blocks intact
-      const cleanSkeleton = rawHtml
-        .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-        .replace(/\s+(?:data-[a-z0-9-]+|srcset|sizes|decoding|loading|width|height)="[^"]*"/gi, '')
-        .replace(/\s{2,}/g, ' ')
-        .trim()
-        .slice(0, 16000);
-
+      const sample = items[0];
       const hasFeaturedImage = supportsThumbnail || Boolean(sample.featured_media);
       const sampleAcfExample =
         sample.acf && typeof sample.acf === 'object' && Object.keys(sample.acf).length > 0
@@ -359,10 +348,10 @@ export class ContentTypeService {
         hasSamplePost: true,
         hasFeaturedImage,
         featuredImageRenderedInTemplate,
-        inlineImageCount: imgMatches.length,
+        inlineImageCount: 0,
         acfImageFields,
-        sampleHeadings: headingMatches,
-        sampleHtmlSnippet: cleanSkeleton,
+        sampleHeadings: [],
+        sampleHtmlSnippet: '',
         sampleAcfExample,
         sampleMetaKeys,
       };

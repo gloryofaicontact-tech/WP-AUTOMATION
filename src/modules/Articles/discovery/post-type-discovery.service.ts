@@ -110,13 +110,21 @@ export class PostTypeDiscoveryService {
     // 3. Jetpack internal utilities, logs, and payment orders
     if (s.startsWith('jp_') || s.startsWith('jetpack_') || s === 'feedback') return true;
 
-    // 4. Page builder internals (Elementor, Divi, Beaver Builder, etc.)
+    // 4. Page builder & add-on internals (Elementor, Divi, Beaver Builder, Master Addons, Xpro, JetEngine, ACF)
     if (
-      s.startsWith('elementor_') ||
+      s.startsWith('elementor') ||
       s.startsWith('e-') ||
       s.startsWith('et_') ||
       s.startsWith('fl-') ||
-      s.includes('template')
+      s.startsWith('jltma_') ||
+      s.startsWith('master_') ||
+      s.startsWith('mastermega_') ||
+      s.startsWith('xpro_') ||
+      s.startsWith('acf-') ||
+      s === 'jet-engine' ||
+      s.startsWith('jet-') ||
+      s.includes('template') ||
+      s.includes('popup')
     ) {
       return true;
     }

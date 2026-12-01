@@ -7,58 +7,36 @@ export class PromptBuilder {
     const acfFieldsList = context.acfFields?.length ? context.acfFields.join(', ') : 'None';
     const blueprint = context.layoutBlueprint;
 
-    // Build dynamic image placeholder rules from real WordPress post-type inspection (zero hardcodes)
-    let imageRuleText: string;
-    if (blueprint?.hasSamplePost) {
-      const parts: string[] = [];
-      if (blueprint.hasFeaturedImage) {
-        parts.push(
-          blueprint.featuredImageRenderedInTemplate === false
-            ? '1 featured cover image (`position: "featured_hero"` — NOTE: live template does not display featured_media visually, so the backend will also place it inside contentHtml)'
-            : '1 featured cover image (`position: "featured_hero"`)',
-        );
-      }
-      if (blueprint.inlineImageCount > 0) {
-        parts.push(
-          `${blueprint.inlineImageCount} inline image(s) inside content (e.g. "after_h2_1", "after_h2_2", "content_middle")`,
-        );
-      } else {
-        parts.push('NO extra inline images beyond the hero image');
-      }
-      if (blueprint.acfImageFields?.length) {
-        parts.push(`ACF image fields detected: [${blueprint.acfImageFields.join(', ')}]`);
-      }
-      imageRuleText =
-        `   - Match the exact image layout detected on live "${context.contentTypeName}" posts: ${parts.join(' + ')}.`;
-    } else {
-      const hasThumb = Boolean(context.supportedFeatures?.includes('thumbnail'));
-      imageRuleText =
-        `   - No live sample posts exist yet for "${context.contentTypeName}". Determine placeholders strictly from post-type capabilities & article structure:\n` +
-        `     * Featured image supported (thumbnail=${hasThumb}): ${hasThumb ? 'include 1 "featured_hero" placeholder' : 'omit "featured_hero" unless needed'}.\n` +
-        `     * Only add inline placeholders ("after_h2_1", etc.) if the content is long-form editorial that naturally requires visual breaks.`;
-    }
+    // Build dynamic image placeholder rules based on post-type capabilities & article length (no HTML scraping)
+    const hasThumb = Boolean(
+      blueprint?.hasFeaturedImage ?? context.supportedFeatures?.includes('thumbnail'),
+    );
+    const heroRule = hasThumb
+      ? blueprint?.featuredImageRenderedInTemplate === false
+        ? 'Include 1 featured cover image (`position: "featured_hero"` — NOTE: live template does not display featured_media visually, so the backend will also place it inside contentHtml).'
+        : 'Include 1 featured cover image (`position: "featured_hero"`).'
+      : 'Featured image is optional (omit `featured_hero` unless the article clearly needs a cover).';
 
-    // Build optional real-post reference template block
+    const acfRule = blueprint?.acfImageFields?.length
+      ? `\n   - ACF image fields detected: [${blueprint.acfImageFields.join(', ')}].`
+      : '';
+
+    const imageRuleText =
+      `   - ${heroRule}\n` +
+      `   - Scale inline images dynamically by article length (never add unnecessary images):\n` +
+      `     * Short article (< 600 words): 0 inline images (1 featured image total).\n` +
+      `     * Medium article (600–1400 words): 1 inline image ("after_h2_1").\n` +
+      `     * Long-form guide (1400+ words): up to 2 inline images ("after_h2_1", "after_h2_2").${acfRule}`;
+
+    // Build optional ACF/meta reference block (no theme HTML snippet)
     let referenceSection = '';
-    if (
-      blueprint &&
-      (blueprint.sampleHeadings?.length ||
-        blueprint.sampleHtmlSnippet ||
-        blueprint.sampleAcfExample ||
-        blueprint.sampleMetaKeys?.length)
-    ) {
-      referenceSection = `\nREFERENCE LAYOUT FROM LIVE "${context.contentTypeName}" POST (Mirror this structure & tone):`;
-      if (blueprint.sampleHeadings?.length) {
-        referenceSection += `\n- Typical Section Headings: ${blueprint.sampleHeadings.join(' | ')}`;
-      }
+    if (blueprint && (blueprint.sampleAcfExample || blueprint.sampleMetaKeys?.length)) {
+      referenceSection = `\nCUSTOM FIELD SCHEMA FOR "${context.contentTypeName}":`;
       if (blueprint.sampleAcfExample) {
         referenceSection += `\n- Example ACF Custom Fields: ${JSON.stringify(blueprint.sampleAcfExample).slice(0, 800)}`;
       }
       if (blueprint.sampleMetaKeys?.length) {
         referenceSection += `\n- Detected Post Meta Keys: ${blueprint.sampleMetaKeys.join(', ')}`;
-      }
-      if (blueprint.sampleHtmlSnippet) {
-        referenceSection += `\n- Clean HTML Structure Sample:\n${blueprint.sampleHtmlSnippet}`;
       }
       referenceSection += '\n';
     }
@@ -79,10 +57,9 @@ EXTRACTION & FORMATTING RULES:
 3. Target Focus Keyword: Identify the primary high-intent search query.
 4. Meta Description: 140-160 characters, compelling summary that drives click-throughs.
 5. Content HTML:
-   - If a "Clean HTML Structure Sample" is provided above with theme classes (class="..."), inline styles (style="..."), wrapper <div> grids, summary boxes, or WordPress block comments, PRESERVE that exact HTML structure, classes, and styles — replacing only the text content for the new article.
-   - Otherwise, convert section headers into <h2> and <h3>, wrap paragraphs in <p>, and convert lists into <ul><li> or <ol><li>.
+   - Write clean, portable semantic WordPress HTML (<h2>, <h3>, <p>, <ul><li>, <ol><li>, <blockquote>) tailored to the article topic — the WordPress theme will handle visual styling automatically.
    - Bold key takeaways using <strong>.
-   - DO NOT output markdown blocks inside contentHtml (use raw HTML only).
+   - DO NOT include page-builder wrapper classes, inline CSS styles, or markdown blocks inside contentHtml (use clean raw HTML only).
    - DO NOT add fake citations or alter factual product/technical specifications.
 6. Image Placeholders & Stock Photo Search Strategy:
 ${imageRuleText}
@@ -92,7 +69,7 @@ ${imageRuleText}
      * altText: SEO-rich, descriptive alt text (8-14 words).
      * targetHeading: The heading or section this image illustrates.
 7. Taxonomies:
-   - Pick the closest matching category slugs from the available list.
+   - Pick the closest matching category slug(s) from the available list (avoid "uncategorized" whenever another relevant category such as "blogs" exists).
    - Pick or generate 3-5 relevant tag slugs.
 8. Custom Fields (ACF):
    - If custom fields are defined for this post type (e.g. price, duration, rating, itinerary), extract them into a key-value object.

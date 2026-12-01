@@ -163,9 +163,11 @@ export class WpConnectorService {
 
       // Upsert content types & layout blueprints pushed directly by the plugin
       let discoveredCount = 0;
+      const pushedSlugs: string[] = [];
       if (Array.isArray(dto.contentTypes)) {
         for (const ct of dto.contentTypes) {
           if (!ct?.slug) continue;
+          pushedSlugs.push(ct.slug);
           const schemaPayload: Record<string, any> = {};
           if (ct.layoutBlueprint) {
             schemaPayload._layoutBlueprint = ct.layoutBlueprint;
@@ -210,6 +212,23 @@ export class WpConnectorService {
             },
           });
           discoveredCount++;
+        }
+
+        if (pushedSlugs.length > 0) {
+          await this.prisma.contentType.deleteMany({
+            where: {
+              websiteId: website.id,
+              slug: { notIn: pushedSlugs },
+              snapshots: { none: {} },
+            },
+          });
+          await this.prisma.contentType.updateMany({
+            where: {
+              websiteId: website.id,
+              slug: { notIn: pushedSlugs },
+            },
+            data: { isActive: false },
+          });
         }
       }
 

@@ -178,6 +178,8 @@ export class ContentRetrievalService {
               name: author.name,
             }
           : null,
+        categories: this.extractEmbeddedTerms(item._embedded, 'category'),
+        tags: this.extractEmbeddedTerms(item._embedded, 'post_tag'),
         hasSnapshot: Boolean(snapshot),
         workflowStatus: snapshot?.workflowStatus || null,
         snapshotUpdatedAt: snapshot?.updatedAt || null,
@@ -284,6 +286,8 @@ export class ContentRetrievalService {
             name: author.name,
           }
         : null,
+      categories: this.extractEmbeddedTerms(rawData._embedded, 'category'),
+      tags: this.extractEmbeddedTerms(rawData._embedded, 'post_tag'),
       acf: rawData.acf && Object.keys(rawData.acf).length > 0 ? rawData.acf : null,
     };
 
@@ -345,6 +349,8 @@ export class ContentRetrievalService {
         excerpt: cleanHtmlText(item.excerpt || ''),
         featuredMedia: item.featuredMedia || null,
         author: item.author || null,
+        categories: Array.isArray(item.categories) ? item.categories : [],
+        tags: Array.isArray(item.tags) ? item.tags : [],
         hasSnapshot: Boolean(snapshot),
         workflowStatus: snapshot?.workflowStatus || null,
         snapshotUpdatedAt: snapshot?.updatedAt || null,
@@ -399,6 +405,8 @@ export class ContentRetrievalService {
       link: item.link || null,
       featuredMedia: item.featuredMedia || null,
       author: item.author || null,
+      categories: Array.isArray(item.categories) ? item.categories : [],
+      tags: Array.isArray(item.tags) ? item.tags : [],
       acf: item.acf && Object.keys(item.acf).length > 0 ? item.acf : null,
     };
 
@@ -407,5 +415,23 @@ export class ContentRetrievalService {
       rawData: item,
       cleanItem,
     };
+  }
+
+  private extractEmbeddedTerms(embedded: any, taxonomy: string) {
+    const groups: any[] = Array.isArray(embedded?.['wp:term']) ? embedded['wp:term'] : [];
+    const matched: Array<{ id: number; name: string; slug: string }> = [];
+    for (const group of groups) {
+      if (!Array.isArray(group)) continue;
+      for (const term of group) {
+        if (term?.taxonomy === taxonomy) {
+          matched.push({
+            id: term.id,
+            name: term.name,
+            slug: term.slug,
+          });
+        }
+      }
+    }
+    return matched;
   }
 }

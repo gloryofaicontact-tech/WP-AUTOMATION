@@ -57,9 +57,28 @@ export class MediaDiscoveryService {
           assets = await this.stockFallbackProvider.searchPhotos(placeholder.recommendedSearch, 4);
         }
 
-        const selectedAsset = assets[0];
-        const alternativeOptions = assets.slice(1);
+        const matchedByUrl = placeholder.selectedPreviewUrl
+          ? assets.find((a) => a.previewUrl === placeholder.selectedPreviewUrl || a.downloadUrl === placeholder.selectedPreviewUrl)
+          : undefined;
+        const selectedAsset = matchedByUrl
+          ? matchedByUrl
+          : placeholder.selectedPreviewUrl
+            ? {
+                id: `mcp-${idx + 1}`,
+                title: placeholder.altText || placeholder.recommendedSearch,
+                provider: (placeholder.selectedPreviewUrl.includes('envatousercontent.com') ? 'envato' : 'stock') as 'envato' | 'stock',
+                previewUrl: placeholder.selectedPreviewUrl,
+                downloadUrl: placeholder.selectedPreviewUrl,
+                sourceUrl: placeholder.elementsSearchUrl || placeholder.selectedPreviewUrl,
+                author: placeholder.selectedPreviewUrl.includes('envatousercontent.com') ? 'Envato Elements' : 'Stock',
+                elementsSearchUrl: placeholder.elementsSearchUrl || `https://elements.envato.com/photos/${encodeURIComponent(placeholder.recommendedSearch)}`,
+                isLicensed: !placeholder.selectedPreviewUrl.includes('envatousercontent.com'),
+                keywords: placeholder.recommendedSearch.split(' '),
+              }
+            : assets[0];
+        const alternativeOptions = assets.filter((a) => a !== selectedAsset);
         const elementsSearchUrl =
+          placeholder.elementsSearchUrl ||
           selectedAsset?.elementsSearchUrl ||
           `https://elements.envato.com/photos/${encodeURIComponent(placeholder.recommendedSearch)}`;
 

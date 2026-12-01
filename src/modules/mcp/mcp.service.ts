@@ -9,6 +9,7 @@ import { WebsitesService } from '../websites/websites.service';
 import { ContentTypeService } from '../Articles/registry/content-type.service';
 import { ContentRetrievalService } from '../Articles/retrieval/content-retrieval.service';
 import { ArticlesManagerService } from '../articles-manager/articles-manager.service';
+import { MediaDiscoveryService } from '../media-discovery/media-discovery.service';
 import { RequestUser } from '../../common/interfaces/request-user.interface';
 
 @Injectable()
@@ -20,6 +21,7 @@ export class McpService {
     private readonly contentTypeService: ContentTypeService,
     private readonly contentRetrievalService: ContentRetrievalService,
     private readonly articlesManagerService: ArticlesManagerService,
+    private readonly mediaDiscoveryService: MediaDiscoveryService,
   ) {}
 
   /**
@@ -259,10 +261,12 @@ export class McpService {
         return (
           `## Live WordPress \`${args.contentTypeSlug}\` Items\n\n` +
           items
-            .map(
-              (item: any, i: number) =>
-                `${i + 1}. **${item.title}**\n   - WP Post ID: \`${item.id}\` | Slug: \`${item.slug}\` | Status: \`${item.status}\``,
-            )
+            .map((item: any, i: number) => {
+              const cats = Array.isArray(item.categories) && item.categories.length
+                ? ` | Categories: ${item.categories.map((c: any) => c.slug || c.name).join(', ')}`
+                : '';
+              return `${i + 1}. **${item.title}**\n   - WP Post ID: \`${item.id}\` | Slug: \`${item.slug}\` | Status: \`${item.status}\`${cats}`;
+            })
             .join('\n\n') +
           `\n\n> Call \`get_wp_content_item\` with \`wpPostId\` to read full HTML and ACF fields.`
         );
@@ -276,10 +280,33 @@ export class McpService {
         );
         let out = `## ${cleanItem.title}\n\n- **WP Post ID:** \`${cleanItem.id}\` | **Slug:** \`${cleanItem.slug}\`\n`;
         if (cleanItem.link) out += `- **URL:** ${cleanItem.link}\n`;
+        if (Array.isArray((cleanItem as any).categories) && (cleanItem as any).categories.length) {
+          out += `- **Categories:** ${(cleanItem as any).categories.map((c: any) => `${c.name} (${c.slug})`).join(', ')}\n`;
+        }
         if (cleanItem.featuredMedia?.sourceUrl) out += `- **Featured Image:** ${cleanItem.featuredMedia.sourceUrl}\n`;
         if (cleanItem.acf) out += `\n### ACF Fields\n\`\`\`json\n${JSON.stringify(cleanItem.acf, null, 2)}\n\`\`\`\n`;
         if (cleanItem.content) out += `\n### Content HTML\n\`\`\`html\n${cleanItem.content}\n\`\`\`\n`;
         return out;
+      }
+
+      case 'search_media': {
+        const limit = Math.min(10, Math.max(1, Number(args.limit) || 5));
+        const assets = await this.mediaDiscoveryService.searchCustomAssets(args.query, limit);
+        if (!assets.length) {
+          return `No images found for "${args.query}". Try a broader 2-3 word query.`;
+        }
+        return (
+          `## 🖼️ Media Results for "${args.query}"\n\n` +
+          assets
+            .map(
+              (a, i) =>
+                `${i + 1}. **${a.title}** (${a.provider}, ${a.isLicensed ? 'Licensed' : 'Preview Only'})\n` +
+                `   - Preview URL: ${a.previewUrl}\n` +
+                (a.elementsSearchUrl ? `   - Envato Elements: ${a.elementsSearchUrl}` : ''),
+            )
+            .join('\n\n') +
+          `\n\n> Pass \`selectedPreviewUrl\` and \`elementsSearchUrl\` inside \`imagePlaceholders\` when calling \`send_article_to_backend\`.`
+        );
       }
 
       default:

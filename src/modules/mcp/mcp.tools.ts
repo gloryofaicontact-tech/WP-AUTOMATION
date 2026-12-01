@@ -105,6 +105,14 @@ export const MCP_TOOLS: Tool[] = [
               fallbackSearch: { type: 'string' },
               altText: { type: 'string' },
               targetHeading: { type: 'string' },
+              selectedPreviewUrl: {
+                type: 'string',
+                description: 'Optional previewUrl chosen from search_media to pin this exact asset.',
+              },
+              elementsSearchUrl: {
+                type: 'string',
+                description: 'Optional Envato Elements link from search_media.',
+              },
             },
             required: ['recommendedSearch'],
           },
@@ -159,6 +167,19 @@ export const MCP_TOOLS: Tool[] = [
         wpPostId: { type: 'number' },
       },
       required: ['websiteId', 'contentTypeSlug', 'wpPostId'],
+    },
+  },
+  {
+    name: 'search_media',
+    description:
+      'Search Envato / stock photos for a keyword query so you can inspect titles and preview URLs and pass the best match into send_article_to_backend.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Concise 2-4 word photo search query' },
+        limit: { type: 'number', default: 5 },
+      },
+      required: ['query'],
     },
   },
 ];

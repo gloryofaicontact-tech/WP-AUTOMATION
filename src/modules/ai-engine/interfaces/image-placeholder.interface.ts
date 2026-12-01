@@ -5,4 +5,6 @@ export interface ImagePlaceholder {
   fallbackSearch?: string;
   altText: string;
   targetHeading?: string;
+  selectedPreviewUrl?: string;
+  elementsSearchUrl?: string;
 }
