@@ -76,6 +76,17 @@ export class WpConnectorController {
   @Public()
   async getRelayMedia(@Param('filename') filename: string, @Res() res: Response) {
     const filePath = this.wpConnectorService.getRelayMediaPath(filename);
+    const ext = filename.split('.').pop()?.toLowerCase() || '';
+    const mimeMap: Record<string, string> = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      webp: 'image/webp',
+      gif: 'image/gif',
+      svg: 'image/svg+xml',
+    };
+    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     createReadStream(filePath).pipe(res);
   }
 

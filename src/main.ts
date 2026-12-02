@@ -33,7 +33,7 @@ async function bootstrap() {
   const redisAdapter = await createRedisAdapter(app, config);
   app.useWebSocketAdapter(redisAdapter);
 
-  app.use(helmet());
+  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 
   const allowedOrigins = config.get<string[]>('security.cors.allowedOrigins');
   const nodeEnv = config.get<string>('app.nodeEnv', 'development');
