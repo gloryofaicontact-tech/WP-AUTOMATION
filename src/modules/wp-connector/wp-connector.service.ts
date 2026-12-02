@@ -317,9 +317,10 @@ export class WpConnectorService {
           postType: snap.contentType.slug,
           title: snap.title,
           slug: snap.slug,
-          contentHtml: snap.rawContent || '',
+          contentHtml: pending.contentHtml !== undefined ? pending.contentHtml : (snap.rawContent || ''),
           excerpt: snap.metaDescription || '',
-          featuredMediaUrl: snap.featuredMediaUrl || null,
+          featuredMediaUrl:
+            pending.featuredMediaUrl !== undefined ? pending.featuredMediaUrl : (snap.featuredMediaUrl || null),
           customFields: snap.customFields || {},
           taxonomies: snap.taxonomiesData || {},
         };

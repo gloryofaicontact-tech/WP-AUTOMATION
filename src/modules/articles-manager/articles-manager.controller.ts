@@ -134,7 +134,7 @@ export class ArticlesManagerController {
   /**
    * Publishes or updates the article directly on WordPress via the REST API.
    * Passing { "status": "draft" } unpublishes/reverts an existing post to draft on WordPress.
-   * Passing { "status": "publish" } makes it live (blocks if preview-only images remain unless allowPreviewImages: true).
+   * Passing { "status": "publish" } makes it live (blocks if preview-only images remain unless allowPreviewImages or publishWithoutImages is true, which strips unreplaced preview images so they can be added later).
    */
   @Post(':id/publish')
   @Roles(UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.EDITOR)
@@ -144,11 +144,13 @@ export class ArticlesManagerController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body('status') status?: 'publish' | 'draft' | 'pending',
     @Body('allowPreviewImages') allowPreviewImages?: boolean,
+    @Body('publishWithoutImages') publishWithoutImages?: boolean,
   ) {
     return this.articlesService.publishToWordPress(
       id,
       status || 'publish',
       Boolean(allowPreviewImages),
+      Boolean(publishWithoutImages),
     );
   }
 

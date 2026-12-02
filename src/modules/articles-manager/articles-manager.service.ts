@@ -482,6 +482,7 @@ export class ArticlesManagerService {
     id: string,
     publishStatus: 'publish' | 'draft' | 'pending' = 'publish',
     allowPreviewImages = false,
+    publishWithoutImages = false,
   ) {
     const article = await this.prisma.contentSnapshot.findUnique({
       where: { id },
@@ -499,9 +500,10 @@ export class ArticlesManagerService {
     const matchedImages: any[] = Array.isArray(originalData.matchedImages)
       ? originalData.matchedImages
       : [];
+    const skipImageBlock = Boolean(allowPreviewImages || publishWithoutImages);
 
     // Preview Image Publish Guard: block accidental live publishing with Envato preview URLs
-    if (publishStatus === 'publish' && !allowPreviewImages) {
+    if (publishStatus === 'publish' && !skipImageBlock) {
       const previewPlaceholders = matchedImages.filter((img) => img?.isPreviewOnly === true);
       const hasPreviewUrl =
         (article.featuredMediaUrl && article.featuredMediaUrl.includes('envatousercontent.com')) ||
@@ -516,11 +518,21 @@ export class ArticlesManagerService {
         }));
         throw new BadRequestException({
           message:
-            'Article still contains unreplaced Envato preview images. Upload licensed images via POST /media or pass allowPreviewImages: true to publish anyway.',
+            'Article still contains unreplaced Envato preview images. Upload licensed images via POST /media or pass allowPreviewImages / publishWithoutImages: true to publish without those images.',
           previewPlaceholders: pendingList,
         });
       }
     }
+
+    // Never allow watermarked Envato preview URLs to be published to WordPress;
+    // when publishing anyway / without images, strip unreplaced previews (or all images) for WP output
+    // while keeping matchedImages intact in the dashboard for later upload.
+    const { cleanHtml, cleanFeaturedUrl } = this.sanitizeImagesForPublish(
+      article.rawContent || '',
+      article.featuredMediaUrl || null,
+      matchedImages,
+      publishWithoutImages,
+    );
 
     const { siteUrl, authHeader, isPluginOutbound } = await this.getWpAuth(article.websiteId);
 
@@ -535,6 +547,8 @@ export class ArticlesManagerService {
             ...originalData,
             pendingPluginAction: {
               action: publishStatus,
+              contentHtml: cleanHtml,
+              featuredMediaUrl: cleanFeaturedUrl,
               queuedAt: new Date().toISOString(),
             },
           } as any,
@@ -555,13 +569,13 @@ export class ArticlesManagerService {
     }
 
     // Step 1: Upload Featured Media to WordPress Media Library if not already uploaded
-    let featuredMediaId: number | undefined = article.featuredMediaId || undefined;
-    if (!featuredMediaId && article.featuredMediaUrl) {
+    let featuredMediaId: number | undefined = cleanFeaturedUrl ? article.featuredMediaId || undefined : undefined;
+    if (!featuredMediaId && cleanFeaturedUrl) {
       this.logger.log(`Uploading featured image to WordPress Media Library...`);
       const mediaResult = await this.wpPublisherService.uploadMediaFromUrl(
         siteUrl,
         authHeader,
-        article.featuredMediaUrl,
+        cleanFeaturedUrl,
         article.title,
         article.metaDescription || article.title,
       );
@@ -581,7 +595,7 @@ export class ArticlesManagerService {
       article.contentType.restBase,
       {
         title: article.title,
-        content: article.rawContent || '',
+        content: cleanHtml,
         excerpt: article.metaDescription || '',
         status: publishStatus,
         featured_media: featuredMediaId || undefined,
@@ -619,6 +633,57 @@ export class ArticlesManagerService {
       title: updated.title,
       publishedAt: updated.wpPublishedAt,
     };
+  }
+
+  /**
+   * Strips Envato preview URLs (or all images when publishWithoutImages is true)
+   * from HTML and featuredMediaUrl before pushing to WordPress.
+   */
+  private sanitizeImagesForPublish(
+    html: string,
+    featuredMediaUrl: string | null,
+    matchedImages: any[],
+    stripAllImages: boolean,
+  ): { cleanHtml: string; cleanFeaturedUrl: string | null } {
+    if (stripAllImages) {
+      const withoutFigures = html.replace(/<figure\b[^>]*class="[^"]*wp-block-image[^"]*"[^>]*>[\s\S]*?<\/figure>/gi, '');
+      const withoutImgs = withoutFigures.replace(/<img\b[^>]*>/gi, '').trim();
+      return { cleanHtml: withoutImgs, cleanFeaturedUrl: null };
+    }
+
+    const previewUrls = new Set<string>();
+    for (const img of matchedImages) {
+      if (img?.isPreviewOnly) {
+        if (img.selectedAsset?.previewUrl) previewUrls.add(img.selectedAsset.previewUrl);
+        if (img.selectedAsset?.downloadUrl) previewUrls.add(img.selectedAsset.downloadUrl);
+      }
+    }
+
+    const isPreviewUrl = (url: string | null | undefined): boolean => {
+      if (!url) return false;
+      if (url.includes('envatousercontent.com')) return true;
+      return previewUrls.has(url);
+    };
+
+    const cleanFeaturedUrl = isPreviewUrl(featuredMediaUrl) ? null : featuredMediaUrl;
+
+    let cleanHtml = html.replace(/<figure\b[^>]*>[\s\S]*?<\/figure>/gi, (block) => {
+      if (block.includes('envatousercontent.com')) return '';
+      for (const u of previewUrls) {
+        if (u && block.includes(u)) return '';
+      }
+      return block;
+    });
+
+    cleanHtml = cleanHtml.replace(/<img\b[^>]*>/gi, (tag) => {
+      if (tag.includes('envatousercontent.com')) return '';
+      for (const u of previewUrls) {
+        if (u && tag.includes(u)) return '';
+      }
+      return tag;
+    });
+
+    return { cleanHtml: cleanHtml.trim(), cleanFeaturedUrl };
   }
 
   /**

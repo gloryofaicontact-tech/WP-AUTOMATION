@@ -119,14 +119,26 @@ export const MCP_TOOLS: Tool[] = [
         },
         rawContent: { type: 'string' },
         autoPublish: { type: 'boolean', default: false },
-        allowPreviewImages: { type: 'boolean', default: false },
+        allowPreviewImages: {
+          type: 'boolean',
+          default: false,
+          description:
+            'If true during autoPublish, strips unreplaced Envato preview URLs and publishes without them so licensed images can be uploaded later from the dashboard.',
+        },
+        publishWithoutImages: {
+          type: 'boolean',
+          default: false,
+          description:
+            'If true during autoPublish, strips all images when publishing to WordPress so images can be added later from the dashboard.',
+        },
       },
       required: ['websiteId', 'contentTypeSlug'],
     },
   },
   {
     name: 'publish_article',
-    description: 'Publish, unpublish (revert to draft), or delete a backend article by its ID.',
+    description:
+      'Publish, unpublish (revert to draft), or delete a backend article by its ID. Never publishes Envato preview URLs; pass publishWithoutImages: true (or allowPreviewImages: true) to publish cleanly without unreplaced images so they can be added later in the dashboard.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -134,6 +146,7 @@ export const MCP_TOOLS: Tool[] = [
         articleId: { type: 'string' },
         action: { type: 'string', enum: ['publish', 'unpublish', 'delete', 'delete_permanent'] },
         allowPreviewImages: { type: 'boolean', default: false },
+        publishWithoutImages: { type: 'boolean', default: false },
       },
       required: ['websiteId', 'articleId', 'action'],
     },

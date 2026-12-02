@@ -219,6 +219,7 @@ export class McpService {
               article.id,
               'publish',
               Boolean(args.allowPreviewImages),
+              Boolean(args.publishWithoutImages),
             );
             out += `\n---\n## 🚀 Published\n- **WP Post ID:** ${pub.wpPostId}\n- **URL:** ${pub.wpUrl}\n`;
           } catch (e: any) {
@@ -241,6 +242,7 @@ export class McpService {
           args.articleId,
           status,
           Boolean(args.allowPreviewImages),
+          Boolean(args.publishWithoutImages),
         );
         return `## ${status === 'publish' ? '🚀 Published' : '📝 Reverted to Draft'}\n\n- **WP Post ID:** ${res.wpPostId}\n- **URL:** ${res.wpUrl || '—'}`;
       }
